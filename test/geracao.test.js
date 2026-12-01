@@ -20,6 +20,7 @@ function banco({ status = 'PENDENTE' } = {}) {
     pipeline: { vagaId: 'v1', usuarioId: 'u1', estado: 'GERANDO', jobId: 'g1', curriculoId: null, perfilAlteradoNaGeracao: false, versao: 1 },
     eventosPipeline: [],
     job: { resultado: null },
+    eventosSaida: [],
   };
   const atualizarGeracao = async ({ data }) => {
     estado.atualizacoes.push(data);
@@ -40,6 +41,7 @@ function banco({ status = 'PENDENTE' } = {}) {
     },
     eventoPipelineAts: { create: async ({ data }) => estado.eventosPipeline.push(data) },
     $queryRaw: async () => [],
+    $executeRaw: async (_sql, ...valores) => { estado.eventosSaida.push({ nome: valores[1], payload: JSON.parse(valores[2]), correlacaoId: valores[3] }); return 1; },
   };
   const prisma = {
     estado,
@@ -313,4 +315,32 @@ test('v2.1 CA14: a geracao acende as etapas 1/4 a 4/4 no sinal do job, na ordem'
 
   const etapas = emitidos.filter((s) => s.job?.etapa).map((s) => [s.job.etapa, s.job.totalEtapas, s.job.estado, s.origem]);
   assert.deepEqual(etapas, [1, 2, 3, 4].map((etapa) => [etapa, 4, 'executando', 'worker:executor:gerar_curriculo']));
+});
+
+test('CA8: concluir a geracao grava curriculo.gerado na mesma transacao, com o payload do AsyncAPI', async () => {
+  const prisma = banco();
+  const { servico } = executor(prisma, {
+    ia: { gerarCurriculo: async () => ({ markdown: '# Pessoa', analiseInicial: analise, analiseFinal: { ...analise, score: 81 }, degradacao: null }) },
+  });
+
+  await servico.executar(job());
+
+  assert.equal(prisma.estado.eventosSaida.length, 1);
+  const [evento] = prisma.estado.eventosSaida;
+  assert.equal(evento.nome, 'curriculo.gerado');
+  assert.deepEqual(Object.keys(evento.payload).sort(), ['curriculoId', 'geracaoId', 'jobId', 'scoreFinal', 'scoreInicial', 'usuarioId', 'vagaId']);
+  assert.equal(evento.payload.curriculoId, prisma.estado.curriculo.id);
+  assert.equal(evento.payload.scoreFinal, 81);
+});
+
+test('CA8: esgotar a geracao grava curriculo.falhou com o codigo estavel e as tentativas', async () => {
+  const prisma = banco();
+  prisma.estado.geracao.status = 'GERANDO';
+  const { servico } = executor(prisma);
+
+  await servico.aoEsgotar(job({ tentativas: 3 }), 'ai-service fora');
+
+  const [evento] = prisma.estado.eventosSaida;
+  assert.equal(evento.nome, 'curriculo.falhou');
+  assert.deepEqual(evento.payload, { jobId: evento.payload.jobId, geracaoId: 'g1', usuarioId: 'u1', vagaId: 'v1', codigo: 'geracao_falhou', tentativas: 3 });
 });

@@ -10,6 +10,7 @@ import { RepositorioJobsPostgres } from './jobs';
 import { Logger } from './logger';
 import { EnviadorHttp, VarreduraLembretes } from './lembretes';
 import { servidorSaude } from './saude';
+import { ConsumidorConversa, PublicadorOutbox } from './outbox';
 import { sinais } from './sinais';
 import { Worker } from './worker';
 
@@ -44,6 +45,15 @@ async function iniciar() {
   servidor.listen(config.porta, '0.0.0.0');
   sinais().preparar();
   worker.iniciar();
+  const rabbitmq = process.env.RABBITMQ_URL?.trim();
+  const publicador = modoFila() === 'rabbitmq' && rabbitmq ? new PublicadorOutbox(prisma, rabbitmq) : null;
+  const consumidor = modoFila() === 'rabbitmq' && rabbitmq ? new ConsumidorConversa(prisma, rabbitmq) : null;
+  if (publicador && consumidor) {
+    publicador.iniciar();
+    void consumidor.iniciar();
+  } else {
+    logger.warn('publicador da outbox e consumidor da conversa desligados fora do modo rabbitmq; os eventos ficam gravados', {});
+  }
   for (const sinal of ['SIGTERM', 'SIGINT'] as const) {
     process.once(sinal, () => {
       logger.log('sinal recebido', { sinal });
@@ -51,6 +61,8 @@ async function iniciar() {
         .parar(config.prazoDesligamentoMs)
         .catch((err) => logger.error('falha no desligamento', { erro: (err as Error).message }))
         .finally(async () => {
+          await publicador?.parar();
+          await consumidor?.parar();
           servidor.close();
           await prisma.$disconnect().catch(() => undefined);
           process.exit(0);
