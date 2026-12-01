@@ -157,7 +157,7 @@ export class Worker {
       }
       for (const mensagem of mensagens) {
         if (this.parando) {
-          await this.fila.mudarVisibilidade(mensagem.recibo, 0).catch(() => undefined);
+          await this.fila.devolver(mensagem.recibo, 0).catch(() => undefined);
           continue;
         }
         await this.tratar(mensagem);
@@ -175,7 +175,7 @@ export class Worker {
     const job = await this.jobs.obterLease(corpo.jobId, this.opcoes.id, this.opcoes.leaseS);
     if (!job) {
       if ((await this.jobs.estado(corpo.jobId)) === 'ERRO') {
-        await this.fila.mudarVisibilidade(mensagem.recibo, 0);
+        await this.fila.descartarParaMortas(mensagem.recibo);
         this.logger.log('mensagem de job em erro devolvida para seguir para a fila de mensagens mortas', { jobId: corpo.jobId, recebimentos: mensagem.recebimentos });
         return;
       }
@@ -183,7 +183,7 @@ export class Worker {
       await this.fila.apagar(mensagem.recibo);
       return;
     }
-    await this.fila.mudarVisibilidade(mensagem.recibo, this.opcoes.leaseS).catch((err) =>
+    await this.fila.estender(mensagem.recibo, this.opcoes.leaseS).catch((err) =>
       this.logger.warn('visibilidade da mensagem nao estendida; o lease segue valendo', { jobId: job.id, erro: mensagemDeErro(err) }),
     );
     const atual: EmCurso = { job, recibo: mensagem.recibo, recebimentos: mensagem.recebimentos, devolvido: false, promessa: Promise.resolve() };
@@ -226,7 +226,7 @@ export class Worker {
       }
       if (job.tentativas >= this.opcoes.maxTentativas) {
         await this.jobs.falharDefinitivo(job.id, this.opcoes.id, erro);
-        await this.fila.mudarVisibilidade(recibo, 0).catch(() => undefined);
+        await this.fila.descartarParaMortas(recibo).catch(() => undefined);
         await this.esgotar(job, erro);
         this.logger.error('job falhou em todas as tentativas; a mensagem segue para a fila de mensagens mortas', {
           jobId: job.id,
@@ -247,7 +247,7 @@ export class Worker {
 
   private async devolverMensagem(atual: EmCurso, esperaS: number): Promise<void> {
     if (atual.recebimentos < this.opcoes.maxTentativas) {
-      await this.fila.mudarVisibilidade(atual.recibo, esperaS);
+      await this.fila.devolver(atual.recibo, esperaS);
       return;
     }
     await this.fila.enviar({ jobId: atual.job.id, tipo: atual.job.tipo }, esperaS);
@@ -271,7 +271,7 @@ export class Worker {
     if (atual.devolvido) return;
     try {
       const mantido = await this.jobs.estender(atual.job.id, this.opcoes.id, this.opcoes.leaseS);
-      await this.fila.mudarVisibilidade(atual.recibo, this.opcoes.leaseS);
+      await this.fila.estender(atual.recibo, this.opcoes.leaseS);
       if (!mantido) this.logger.warn('lease perdido durante o job', { jobId: atual.job.id });
     } catch (err) {
       this.logger.warn('lease nao renovado', { jobId: atual.job.id, erro: mensagemDeErro(err) });

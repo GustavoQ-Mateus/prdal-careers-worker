@@ -47,6 +47,18 @@ class FilaMemoria {
     if (m) m.visivelEm = Date.now() + segundos;
   }
 
+  async estender(recibo, segundos) {
+    await this.mudarVisibilidade(recibo, segundos);
+  }
+
+  async devolver(recibo, esperaS) {
+    await this.mudarVisibilidade(recibo, esperaS);
+  }
+
+  async descartarParaMortas(recibo) {
+    await this.mudarVisibilidade(recibo, 0);
+  }
+
   async verificar() {}
 }
 
