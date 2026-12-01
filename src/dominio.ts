@@ -195,7 +195,18 @@ export async function anexarConclusaoGeracao(
   narracao: MensagensNarracao,
   dados: DadosNarracao,
 ): Promise<boolean> {
-  return prisma.$transaction(async (tx) => {
+  return prisma.$transaction((tx) => anexarConclusaoGeracaoNa(tx, usuarioId, jobId, curriculo, narracao, dados));
+}
+
+export async function anexarConclusaoGeracaoNa(
+  tx: Prisma.TransactionClient,
+  usuarioId: string,
+  jobId: string,
+  curriculo: Record<string, unknown>,
+  narracao: MensagensNarracao,
+  dados: DadosNarracao,
+): Promise<boolean> {
+  {
     const candidatas = await tx.$queryRaw<{ id: string }[]>`
       SELECT c.id FROM copiloto_conversas c
        WHERE c.usuario_id = ${usuarioId}
@@ -241,7 +252,7 @@ export async function anexarConclusaoGeracao(
       })),
     });
     return true;
-  });
+  }
 }
 
 export const TIPOS_ARQUIVO = {

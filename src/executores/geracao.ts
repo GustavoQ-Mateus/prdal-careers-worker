@@ -15,6 +15,7 @@ import {
 import { ErroDefinitivo, type JobEmCurso } from '../jobs';
 import { Logger } from '../logger';
 import type { Rag } from '../rag';
+import { gravarEventoSaida } from '../outbox';
 import type { Executor } from '../worker';
 import type { Executores } from '../porta-executores';
 
@@ -68,6 +69,8 @@ interface EstadoGeracao {
 
 type ResultadoPasso = { markdown: string; estrutura?: unknown; analiseInicial: AtsAnalysis; analiseFinal: AtsAnalysis; degradacao: string | null; promptVersion?: string | null; modelo?: string | null };
 
+const CODIGO_GERACAO_FALHOU = 'geracao_falhou';
+
 export class ExecutorGeracao implements Executor {
   private readonly logger = new Logger('Geracao');
 
@@ -78,6 +81,7 @@ export class ExecutorGeracao implements Executor {
     private readonly armazenamento: Armazenamento,
     private readonly rag: Pick<Rag, 'recuperar'>,
     private readonly passos?: Executores,
+    private readonly narrarPelaFila = process.env.FILA_MODO === 'rabbitmq',
   ) {}
 
   async executar(job: JobEmCurso): Promise<unknown> {
@@ -184,12 +188,22 @@ export class ExecutorGeracao implements Executor {
         descricao: 'Curriculo gerado',
         dados: { curriculoId, scoreInicial: pipeline.analiseInicial.score, scoreFinal: analiseFinal.score, degradacao },
       });
+      await gravarEventoSaida(tx, 'curriculo.gerado', {
+        jobId: job.id,
+        geracaoId: id,
+        usuarioId: geracao.usuarioId,
+        vagaId: geracao.vagaId,
+        curriculoId,
+        scoreInicial: pipeline.analiseInicial.score,
+        scoreFinal: analiseFinal.score,
+        ...(degradacao ? { degradacao } : {}),
+      }, job.requestId ?? job.id);
     });
     const narracao = dadosDaNarracao(pipeline.analiseInicial, analiseFinal, degradacao);
     await this.semFalhar('pipeline ATS sem transicao', () =>
       aplicarNoPipeline(this.prisma, geracao.usuarioId, geracao.vagaId, { tipo: 'geracao_concluida', jobId: id, curriculoId, narracao }),
     );
-    if (narracao) {
+    if (narracao && !this.narrarPelaFila) {
       await this.semFalhar('narracao da geracao nao anexada', () => this.anexarNaConversa(geracao.usuarioId, id, curriculoId, narracao));
     }
     return { curriculoId, score: analiseFinal.score, paginas: render.paginas, degradacao };
@@ -198,7 +212,17 @@ export class ExecutorGeracao implements Executor {
   async aoEsgotar(job: JobEmCurso, erro: string): Promise<void> {
     const geracao = await this.prisma.geracaoCurriculo.findUnique({ where: { id: job.referenciaId } });
     if (!geracao || geracao.status === 'CONCLUIDA') return;
-    await this.prisma.geracaoCurriculo.update({ where: { id: geracao.id }, data: { status: 'ERRO', erro } });
+    await this.prisma.$transaction(async (tx) => {
+      await tx.geracaoCurriculo.update({ where: { id: geracao.id }, data: { status: 'ERRO', erro } });
+      await gravarEventoSaida(tx, 'curriculo.falhou', {
+        jobId: job.id,
+        geracaoId: geracao.id,
+        usuarioId: geracao.usuarioId,
+        vagaId: geracao.vagaId,
+        codigo: CODIGO_GERACAO_FALHOU,
+        tentativas: job.tentativas,
+      }, job.requestId ?? job.id);
+    });
     await this.semFalhar('pipeline ATS sem transicao', () =>
       aplicarNoPipeline(this.prisma, geracao.usuarioId, geracao.vagaId, { tipo: 'geracao_falhou', jobId: geracao.id, erro }),
     );
