@@ -10,6 +10,7 @@ import { RepositorioJobsPostgres } from './jobs';
 import { Logger } from './logger';
 import { EnviadorHttp, VarreduraLembretes } from './lembretes';
 import { servidorSaude } from './saude';
+import { sinais } from './sinais';
 import { Worker } from './worker';
 
 async function iniciar() {
@@ -41,6 +42,7 @@ async function iniciar() {
     () => worker.parando,
   );
   servidor.listen(config.porta, '0.0.0.0');
+  sinais().preparar();
   worker.iniciar();
   for (const sinal of ['SIGTERM', 'SIGINT'] as const) {
     process.once(sinal, () => {

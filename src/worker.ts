@@ -3,6 +3,7 @@ import { comRequestId } from './contexto';
 import { Fila, lerMensagem, MensagemRecebida } from './fila';
 import { ErroDefinitivo, JobEmCurso, RepositorioJobs } from './jobs';
 import { Escritor, Logger } from './logger';
+import { idExecutor, NO_DLQ_JOBS, NO_FILA_JOBS, sinais, type EstadoJob, type StatusSinal } from './sinais';
 
 export interface Executor {
   executar(job: JobEmCurso): Promise<unknown>;
@@ -186,6 +187,7 @@ export class Worker {
     await this.fila.estender(mensagem.recibo, this.opcoes.leaseS).catch((err) =>
       this.logger.warn('visibilidade da mensagem nao estendida; o lease segue valendo', { jobId: job.id, erro: mensagemDeErro(err) }),
     );
+    this.sinalizarJob(job, NO_FILA_JOBS, idExecutor(job.tipo), 'executando', 'ok', 'mensagem');
     const atual: EmCurso = { job, recibo: mensagem.recibo, recebimentos: mensagem.recebimentos, devolvido: false, promessa: Promise.resolve() };
     atual.promessa = comRequestId(job.requestId ?? job.id, () => this.executar(atual, mensagem.recebimentos));
     this.emCurso.set(job.id, atual);
@@ -212,6 +214,7 @@ export class Worker {
       const concluido = await this.jobs.concluir(job.id, this.opcoes.id, resultado ?? null);
       if (!concluido && job.tipo !== 'excluir_conta') throw new Error('lease perdido antes de concluir o job');
       await this.fila.apagar(recibo);
+      this.sinalizarJob(job, idExecutor(job.tipo), 'postgres', 'concluido', 'ok');
       this.logger.log('job concluido', { jobId: job.id, tipo: job.tipo, tentativa: job.tentativas, duracaoMs: Date.now() - inicio });
     } catch (err) {
       clearInterval(batida);
@@ -221,6 +224,7 @@ export class Worker {
         await this.jobs.falharDefinitivo(job.id, this.opcoes.id, erro);
         await this.esgotar(job, erro);
         await this.fila.apagar(recibo);
+        this.sinalizarJob(job, idExecutor(job.tipo), 'postgres', 'falhou', 'erro');
         this.logger.warn('job encerrado sem nova tentativa', { jobId: job.id, tipo: job.tipo, erro });
         return;
       }
@@ -228,6 +232,7 @@ export class Worker {
         await this.jobs.falharDefinitivo(job.id, this.opcoes.id, erro);
         await this.fila.descartarParaMortas(recibo).catch(() => undefined);
         await this.esgotar(job, erro);
+        this.sinalizarJob(job, idExecutor(job.tipo), NO_DLQ_JOBS, 'falhou', 'dlq', 'mensagem');
         this.logger.error('job falhou em todas as tentativas; a mensagem segue para a fila de mensagens mortas', {
           jobId: job.id,
           tipo: job.tipo,
@@ -237,6 +242,7 @@ export class Worker {
         return;
       }
       await this.jobs.liberarComErro(job.id, this.opcoes.id, erro);
+      this.sinalizarJob(job, idExecutor(job.tipo), NO_FILA_JOBS, 'na_fila', 'erro', 'mensagem');
       const espera = esperaDaTentativa(job.tentativas);
       await this.devolverMensagem(atual, espera).catch((falha) =>
         this.logger.warn('mensagem nao devolvida a fila; a varredura reenfileira o job', { jobId: job.id, erro: mensagemDeErro(falha) }),
@@ -256,6 +262,24 @@ export class Worker {
       jobId: atual.job.id,
       tentativa: atual.job.tentativas,
       recebimentos: atual.recebimentos,
+    });
+  }
+
+  private sinalizarJob(
+    job: JobEmCurso,
+    origem: string,
+    destino: string,
+    estado: EstadoJob,
+    status: StatusSinal,
+    tipo: 'mensagem' | 'interno' = 'interno',
+  ): void {
+    sinais().emitir({
+      origem,
+      destino,
+      tipo,
+      status,
+      correlacaoId: job.requestId ?? job.id,
+      job: { id: job.id, tipo: job.tipo, estado },
     });
   }
 
