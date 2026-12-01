@@ -23,8 +23,18 @@ export interface Fila {
   enviar(mensagem: MensagemJob, atrasoS?: number): Promise<void>;
   receber(esperaS: number, visibilidadeS: number, sinal?: AbortSignal): Promise<MensagemRecebida[]>;
   apagar(recibo: string): Promise<void>;
-  mudarVisibilidade(recibo: string, segundos: number): Promise<void>;
+  estender(recibo: string, segundos: number): Promise<void>;
+  devolver(recibo: string, esperaS: number): Promise<void>;
+  descartarParaMortas(recibo: string): Promise<void>;
   verificar(): Promise<void>;
+}
+
+export type ModoFila = 'sqs' | 'rabbitmq';
+
+export function modoFila(env: Record<string, string | undefined> = process.env): ModoFila {
+  const modo = env.FILA_MODO?.trim() || 'sqs';
+  if (modo === 'sqs' || modo === 'rabbitmq') return modo;
+  throw new Error(`FILA_MODO invalido: ${modo}; use sqs ou rabbitmq`);
 }
 
 export function lerMensagem(corpo: string): MensagemJob | null {
@@ -87,7 +97,19 @@ export class FilaSqs implements Fila {
     await this.cliente.send(new DeleteMessageCommand({ QueueUrl: this.url, ReceiptHandle: recibo }));
   }
 
-  async mudarVisibilidade(recibo: string, segundos: number): Promise<void> {
+  async estender(recibo: string, segundos: number): Promise<void> {
+    await this.mudarVisibilidade(recibo, segundos);
+  }
+
+  async devolver(recibo: string, esperaS: number): Promise<void> {
+    await this.mudarVisibilidade(recibo, esperaS);
+  }
+
+  async descartarParaMortas(recibo: string): Promise<void> {
+    await this.mudarVisibilidade(recibo, 0);
+  }
+
+  private async mudarVisibilidade(recibo: string, segundos: number): Promise<void> {
     await this.cliente.send(new ChangeMessageVisibilityCommand({ QueueUrl: this.url, ReceiptHandle: recibo, VisibilityTimeout: segundos }));
   }
 

@@ -17,10 +17,11 @@
     "@aws-sdk/client-s3": "^3.1146.0",
     "@aws-sdk/client-scheduler": "^3.1146.0",
     "@aws-sdk/client-sqs": "^3.1146.0",
+    "@prdal/contracts": "github:GustavoQ-Mateus/prdal-careers-contracts#v1.1.0",
     "@prisma/client": "^6.19.3",
+    "amqplib": "2.4.3",
     "archiver": "^7.0.1",
-    "prisma": "^6.19.3",
-    "@prdal/contracts": "github:GustavoQ-Mateus/prdal-careers-contracts#v1.1.0"
+    "prisma": "^6.19.3"
   },
   "devDependencies": {
     "@types/archiver": "^6.0.4",

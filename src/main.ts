@@ -4,7 +4,8 @@ import { randomUUID } from 'node:crypto';
 import { ArmazenamentoS3 } from './clientes';
 import { configuracao } from './config';
 import { montarExecutores } from './executores';
-import { FilaSqs } from './fila';
+import { type Fila, FilaSqs, modoFila } from './fila';
+import { FilaRabbitMq } from './fila-rabbitmq';
 import { RepositorioJobsPostgres } from './jobs';
 import { Logger } from './logger';
 import { EnviadorHttp, VarreduraLembretes } from './lembretes';
@@ -15,7 +16,7 @@ async function iniciar() {
   const logger = new Logger('Main');
   const config = configuracao();
   const prisma = new PrismaClient();
-  const fila = new FilaSqs();
+  const fila: Fila = modoFila() === 'rabbitmq' ? new FilaRabbitMq({ prefetch: config.concorrencia }) : new FilaSqs();
   const jobs = new RepositorioJobsPostgres(prisma);
   const armazenamento = new ArmazenamentoS3();
   const worker = new Worker(fila, jobs, montarExecutores({ prisma, armazenamento }), {
