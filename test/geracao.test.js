@@ -304,6 +304,19 @@ test('cliente http conserva o cabecalho de paginas para a geracao', async (t) =>
   assert.equal(resultado.paginas, 1);
 });
 
+test('v2.1 CA14: a geracao acende as etapas 1/4 a 4/4 no sinal do job, na ordem', async () => {
+  const { usarEmissor } = require('../dist/sinais');
+  const emitidos = [];
+  usarEmissor({ emitir: (sinal) => emitidos.push(sinal) });
+  const prisma = banco();
+  const { servico } = executor(prisma);
+
+  await servico.executar(job());
+
+  const etapas = emitidos.filter((s) => s.job?.etapa).map((s) => [s.job.etapa, s.job.totalEtapas, s.job.estado, s.origem]);
+  assert.deepEqual(etapas, [1, 2, 3, 4].map((etapa) => [etapa, 4, 'executando', 'worker:executor:gerar_curriculo']));
+});
+
 test('CA8: concluir a geracao grava curriculo.gerado na mesma transacao, com o payload do AsyncAPI', async () => {
   const prisma = banco();
   const { servico } = executor(prisma, {

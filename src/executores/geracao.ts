@@ -18,6 +18,9 @@ import type { Rag } from '../rag';
 import { gravarEventoSaida } from '../outbox';
 import type { Executor } from '../worker';
 import type { Executores } from '../porta-executores';
+import { idExecutor, sinais } from '../sinais';
+
+const TOTAL_ETAPAS = 4;
 
 export const DEGRADACAO_CONTEXTO =
   'O histórico de notas e candidaturas não pôde ser consultado agora; o currículo foi gerado só com o perfil-mestre.';
@@ -97,11 +100,13 @@ export class ExecutorGeracao implements Executor {
 
     const estado: EstadoGeracao = this.passos ? await this.lerEstado(job.id) : {};
     await this.prisma.geracaoCurriculo.update({ where: { id }, data: { status: 'ANALISANDO' } });
+    this.sinalizarEtapa(job, 1);
     const contextoSalvo = estado.contexto ?? await this.recuperarContexto(geracao.usuarioId, keywords);
     if (this.passos && !estado.contexto) await this.gravarEstado(job.id, estado, 'contexto', contextoSalvo);
     const { contexto, degradacao: degradacaoContexto } = contextoSalvo;
 
     await this.prisma.geracaoCurriculo.update({ where: { id }, data: { status: 'GERANDO' } });
+    this.sinalizarEtapa(job, 2);
     const pipeline = this.passos
       ? await this.gerarEmPassos(job, estado, { perfilMestre, vaga, keywords, contexto })
       : await this.ia.gerarCurriculo!({ perfilMestre, vaga, keywords, contexto }, geracao.usuarioId, `geracao:${id}`);
@@ -116,6 +121,8 @@ export class ExecutorGeracao implements Executor {
       where: { id },
       data: { status: 'VALIDANDO', analiseFinal: pipeline.analiseFinal as unknown as Prisma.InputJsonValue },
     });
+    this.sinalizarEtapa(job, 3);
+    this.sinalizarEtapa(job, 4);
     const versoes = await this.prisma.curriculo.count({ where: { vagaId: geracao.vagaId } });
     const curriculoId = estado.curriculoId ?? randomUUID();
     if (this.passos && !estado.curriculoId) await this.gravarEstado(job.id, estado, 'curriculoId', curriculoId);
@@ -207,6 +214,17 @@ export class ExecutorGeracao implements Executor {
       await this.semFalhar('narracao da geracao nao anexada', () => this.anexarNaConversa(geracao.usuarioId, id, curriculoId, narracao));
     }
     return { curriculoId, score: analiseFinal.score, paginas: render.paginas, degradacao };
+  }
+
+  private sinalizarEtapa(job: JobEmCurso, etapa: number): void {
+    sinais().emitir({
+      origem: idExecutor(job.tipo),
+      destino: 'postgres',
+      tipo: 'interno',
+      status: 'ok',
+      correlacaoId: job.requestId ?? job.id,
+      job: { id: job.id, tipo: job.tipo, estado: 'executando', etapa, totalEtapas: TOTAL_ETAPAS },
+    });
   }
 
   async aoEsgotar(job: JobEmCurso, erro: string): Promise<void> {
