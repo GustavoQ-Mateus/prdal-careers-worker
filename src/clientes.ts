@@ -2,6 +2,7 @@ import { DeleteObjectsCommand, GetObjectCommand, HeadBucketCommand, ListObjectsV
 import type { PrismaClient } from '@prisma/client';
 import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
 import { cabecalhoRequestId } from './contexto';
+import { noDoServico, sinais, type StatusSinal } from './sinais';
 
 type Env = Record<string, string | undefined>;
 
@@ -128,12 +129,68 @@ async function lerCorpo(resposta: Response): Promise<unknown> {
   }
 }
 
+const STATUS_INDISPONIVEL = new Set([502, 503, 504]);
+
+interface EstadoCircuito {
+  falhas: number;
+  abertoAte: number;
+}
+
+const circuitos = new Map<string, EstadoCircuito>();
+
+function limiteFalhas(env: Env): number {
+  const valor = Number(env.CIRCUITO_LIMITE_FALHAS);
+  return Number.isInteger(valor) && valor > 0 ? valor : 5;
+}
+
+function abertoMs(env: Env): number {
+  const valor = Number(env.CIRCUITO_ABERTO_MS);
+  return Number.isInteger(valor) && valor > 0 ? valor : 30_000;
+}
+
+export function circuitoDe(servico: string): EstadoCircuito {
+  let circuito = circuitos.get(servico);
+  if (!circuito) {
+    circuito = { falhas: 0, abertoAte: 0 };
+    circuitos.set(servico, circuito);
+  }
+  return circuito;
+}
+
+function registrarResultado(servico: string, env: Env, indisponivel: boolean): void {
+  const circuito = circuitoDe(servico);
+  if (!indisponivel) {
+    circuito.falhas = 0;
+    circuito.abertoAte = 0;
+    return;
+  }
+  circuito.falhas += 1;
+  if (circuito.falhas >= limiteFalhas(env)) circuito.abertoAte = Date.now() + abertoMs(env);
+}
+
+function sinalizarChamada(servico: string, caminho: string, status: StatusSinal, inicio: number): void {
+  sinais().emitir({
+    origem: 'worker',
+    destino: noDoServico(servico, caminho),
+    tipo: 'http',
+    rota: `POST ${caminho}`,
+    status,
+    duracaoMs: Date.now() - inicio,
+  });
+}
+
 export async function postar(
   servico: string,
   url: string,
   corpo: unknown,
   opcoes: { env: Env; timeoutMs: number; cabecalhos?: Record<string, string>; binario?: boolean },
 ): Promise<unknown> {
+  const caminho = new URL(url).pathname;
+  const inicio = Date.now();
+  if (circuitoDe(servico).abertoAte > inicio) {
+    sinalizarChamada(servico, caminho, 'circuito_aberto', inicio);
+    throw new Error(`${servico} indisponivel: circuito aberto`);
+  }
   let resposta: Response;
   try {
     resposta = await fetch(url, {
@@ -143,8 +200,12 @@ export async function postar(
       signal: AbortSignal.timeout(opcoes.timeoutMs),
     });
   } catch (err) {
+    registrarResultado(servico, opcoes.env, true);
+    sinalizarChamada(servico, caminho, 'erro', inicio);
     throw new Error(`${servico} indisponivel: ${(err as Error).message}`);
   }
+  registrarResultado(servico, opcoes.env, STATUS_INDISPONIVEL.has(resposta.status));
+  sinalizarChamada(servico, caminho, resposta.status, inicio);
   if (!resposta.ok) {
     const dados = await lerCorpo(resposta);
     throw new ErroDoServico(servico, resposta.status, detalheDo(dados), dados);
@@ -332,6 +393,18 @@ export class DocumentosLambda implements Documentos {
   }
 
   private async render(formato: 'pdf' | 'docx', markdown: string, template?: string): Promise<Buffer & { paginas?: number }> {
+    const inicio = Date.now();
+    try {
+      const buffer = await this.invocar(formato, markdown, template);
+      sinalizarChamada('doc-service', `/render/${formato}`, 200, inicio);
+      return buffer;
+    } catch (erro) {
+      sinalizarChamada('doc-service', `/render/${formato}`, erro instanceof ErroDoServico ? erro.status : 'erro', inicio);
+      throw erro;
+    }
+  }
+
+  private async invocar(formato: 'pdf' | 'docx', markdown: string, template?: string): Promise<Buffer & { paginas?: number }> {
     const nome = this.env.LAMBDA_DOC_RENDER?.trim();
     if (!nome) throw new Error('LAMBDA_DOC_RENDER ausente');
     const rota = `/render/${formato}`;
